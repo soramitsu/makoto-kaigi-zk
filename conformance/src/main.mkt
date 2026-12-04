@@ -1,0 +1,139 @@
+fn number(packet: &[u8], at: usize, width: usize) -> u64 {
+    let mut v = 0u64;
+    let mut i: usize = 0;
+    while i < width
+        decreases width - i
+    {
+        v = v | ((packet[at + i] as u64) << ((i * 8) as u32));
+        i += 1;
+    }
+    v
+}
+fn bytes(packet: &[u8], at: usize) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        out[i] = packet[at + i];
+        i += 1;
+    }
+    out
+}
+fn limbs(packet: &[u8], at: usize) -> [u64; 4] {
+    let mut out = [0u64; 4];
+    let mut i: usize = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        out[i] = number(&packet, at + i * 8, 8);
+        i += 1;
+    }
+    out
+}
+fn show(out: &[u8])
+    uses io
+{
+    let mut i: usize = 0;
+    while i < out.len()
+        decreases out.len() - i
+    {
+        print_uint(out[i] as u64);
+        print_str(",");
+        i += 1;
+    }
+    println();
+}
+fn one(kind: u8, packet: &[u8])
+    uses io
+{
+    if kind == 0 {
+        let a = match kaigi_statement::action(number(&packet, 168, 8)) {
+            Some(v) => v,
+            None => {
+                println();
+                return;
+            }
+        };
+        let c = kaigi_statement::AuthorizationContext {
+            network_id: bytes(&packet, 0),
+            call_id: limbs(&packet, 32),
+            host_id: limbs(&packet, 64),
+            subject_id: limbs(&packet, 96),
+            sequence: number(&packet, 160, 8),
+            action: a,
+            pre_roster_root: bytes(&packet, 128),
+        };
+        let o = kaigi_statement::AuthorizationOutputs {
+            commitment: bytes(&packet, 196),
+            nullifier: bytes(&packet, 228),
+            authorization: bytes(&packet, 260),
+        };
+        let encoded = kaigi_statement::authorization(&c, &o);
+        match encoded {
+            Some(v) => {
+                show(&v);
+            },
+            None => {
+                println();
+            }
+        };
+    } else {
+        let c = kaigi_statement::UsageContext {
+            network_id: bytes(&packet, 0),
+            call_id: limbs(&packet, 32),
+            host_id: limbs(&packet, 64),
+            pre_roster_root: bytes(&packet, 128),
+            segment_index: number(&packet, 176, 4) as u32,
+            duration_ms: number(&packet, 180, 8),
+            billed_gas: number(&packet, 188, 8),
+        };
+        let o = kaigi_statement::UsageOutputs {
+            host_commitment: bytes(&packet, 196),
+            usage_commitment: bytes(&packet, 228),
+        };
+        let encoded = kaigi_statement::usage(&c, &o);
+        match encoded {
+            Some(v) => {
+                show(&v);
+            },
+            None => {
+                println();
+            }
+        };
+    }
+}
+fn main() -> u8
+    uses io
+{
+    let mut remaining: usize = 65536;
+    while remaining > 0
+        decreases remaining
+    {
+        remaining -= 1;
+        let kind = match read_byte() {
+            Some(v) => v,
+            None => {
+                return 0;
+            }
+        };
+        if kind > 1 {
+            return 2;
+        }
+        let mut packet = [0u8; 292];
+        let mut i: usize = 0;
+        while i < 292
+            decreases 292 - i
+        {
+            packet[i] = match read_byte() {
+                Some(v) => v,
+                None => {
+                    return 2;
+                }
+            };
+            i += 1;
+        }
+        one(kind, &packet);
+    }
+    0
+}

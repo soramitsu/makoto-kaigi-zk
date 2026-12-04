@@ -1,0 +1,46 @@
+/// Public authorization action. The ledger wire discriminants are 0 through 3 in this order.
+pub enum Action {
+    HostCreate,
+    Join,
+    Leave,
+    HostEnd,
+}
+pub fn action(tag: u64) -> Option<Action>;
+/// All four limbs of each complete identity participate in the statement.
+pub struct AuthorizationContext {
+    pub network_id: [u8; 32],
+    pub call_id: [u64; 4],
+    pub host_id: [u64; 4],
+    pub subject_id: [u64; 4],
+    pub sequence: u64,
+    pub action: Action,
+    pub pre_roster_root: [u8; 32],
+}
+/// Public canonical Pasta Fp bytes in commitment, nullifier, authorization order.
+pub struct AuthorizationOutputs {
+    pub commitment: [u8; 32],
+    pub nullifier: [u8; 32],
+    pub authorization: [u8; 32],
+}
+pub struct UsageContext {
+    pub network_id: [u8; 32],
+    pub call_id: [u64; 4],
+    pub host_id: [u64; 4],
+    pub pre_roster_root: [u8; 32],
+    pub segment_index: u32,
+    pub duration_ms: u64,
+    pub billed_gas: u64,
+}
+pub struct UsageOutputs {
+    pub host_commitment: [u8; 32],
+    pub usage_commitment: [u8; 32],
+}
+pub fn valid_authorization(context: &AuthorizationContext) -> bool;
+pub fn valid_usage(context: &UsageContext) -> bool;
+/// Validate the role/sequence and canonical output scalars, then encode 25 public rows.
+pub fn authorization(
+    context: &AuthorizationContext,
+    outputs: &AuthorizationOutputs,
+) -> Option<[u8; 800]>;
+/// Validate the duration and canonical output scalars, then encode 21 public rows.
+pub fn usage(context: &UsageContext, outputs: &UsageOutputs) -> Option<[u8; 672]>;

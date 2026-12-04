@@ -1,0 +1,189 @@
+pub fn action(tag: u64) -> Option<Action> {
+    match tag {
+        0 => Some(Action::HostCreate),
+        1 => Some(Action::Join),
+        2 => Some(Action::Leave),
+        3 => Some(Action::HostEnd),
+        _ => None,
+    }
+}
+fn action_tag(kind: Action) -> u64 {
+    match kind {
+        Action::HostCreate => 0,
+        Action::Join => 1,
+        Action::Leave => 2,
+        Action::HostEnd => 3,
+    }
+}
+pub fn valid_authorization(context: &AuthorizationContext) -> bool {
+    let tag = action_tag(context.action);
+    let host = tag == 0 || tag == 3;
+    if host {
+        context.subject_id == context.host_id && context.sequence == 0
+    } else {
+        context.subject_id != context.host_id && context.sequence > 0
+    }
+}
+pub fn valid_usage(context: &UsageContext) -> bool {
+    context.duration_ms > 0
+}
+// Every non-output word is an unsigned 64-bit limb, zero extended to one Pasta scalar.
+fn put_u64(out: &mut [u8], row: usize, value: u64) {
+    let mut i: usize = 0;
+    while i < 8
+        decreases 8 - i
+    {
+        out[row * 32 + i] = ((value >> ((8 * i) as u32)) & 255u64) as u8;
+        i += 1;
+    }
+}
+fn put_digest(out: &mut [u8], row: usize, digest: &[u8; 32]) {
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        out[(row + i / 8) * 32 + i % 8] = digest[i];
+        i += 1;
+    }
+}
+fn put_identity(out: &mut [u8], row: usize, identity: &[u64; 4]) {
+    let mut i: usize = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        put_u64(&mut out, row + i, identity[i]);
+        i += 1;
+    }
+}
+fn put_output(out: &mut [u8], row: usize, scalar: &[u8; 32]) -> bool {
+    let parsed = pasta_field::fp_from_repr(&scalar);
+    if parsed == None {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        out[row * 32 + i] = scalar[i];
+        i += 1;
+    }
+    true
+}
+pub fn authorization(
+    context: &AuthorizationContext,
+    outputs: &AuthorizationOutputs,
+) -> Option<[u8; 800]> {
+    if !valid_authorization(&context) {
+        return None;
+    }
+    let mut out = [0u8; 800];
+    put_digest(&mut out, 0, &context.network_id);
+    put_identity(&mut out, 4, &context.call_id);
+    put_identity(&mut out, 8, &context.host_id);
+    put_identity(&mut out, 12, &context.subject_id);
+    put_u64(&mut out, 16, context.sequence);
+    put_u64(&mut out, 17, action_tag(context.action));
+    put_digest(&mut out, 18, &context.pre_roster_root);
+    let a = put_output(&mut out, 22, &outputs.commitment);
+    let b = put_output(&mut out, 23, &outputs.nullifier);
+    let c = put_output(&mut out, 24, &outputs.authorization);
+    if a && b && c { Some(out) } else { None }
+}
+pub fn usage(context: &UsageContext, outputs: &UsageOutputs) -> Option<[u8; 672]> {
+    if !valid_usage(&context) {
+        return None;
+    }
+    let mut out = [0u8; 672];
+    put_digest(&mut out, 0, &context.network_id);
+    put_identity(&mut out, 4, &context.call_id);
+    put_identity(&mut out, 8, &context.host_id);
+    put_digest(&mut out, 12, &context.pre_roster_root);
+    put_u64(&mut out, 16, context.segment_index as u64);
+    put_u64(&mut out, 17, context.duration_ms);
+    put_u64(&mut out, 18, context.billed_gas);
+    let a = put_output(&mut out, 19, &outputs.host_commitment);
+    let b = put_output(&mut out, 20, &outputs.usage_commitment);
+    if a && b { Some(out) } else { None }
+}
+
+#[test]
+fn roles_bind_all_four_identity_limbs_and_sequence() {
+    let mut host = AuthorizationContext {
+        network_id: [255u8; 32],
+        call_id: [2u64; 4],
+        host_id: [3u64; 4],
+        subject_id: [3u64; 4],
+        sequence: 0,
+        action: Action::HostCreate,
+        pre_roster_root: [5u8; 32],
+    };
+    let words = AuthorizationOutputs {
+        commitment: [1u8; 32],
+        nullifier: [2u8; 32],
+        authorization: [3u8; 32],
+    };
+    let unknown = action(4);
+    assert unknown == None;
+    let col = authorization(&host, &words);
+    let out = match col {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    assert out[0] == 255 && out[7] == 255 && out[8] == 0 && out[4 * 32] == 2 && out[22 * 32] == 1;
+    host.action = Action::Join;
+    let joined = authorization(&host, &words);
+    assert joined == None;
+    host.subject_id[3] = 4;
+    host.sequence = 18446744073709551615u64;
+    let ok = valid_authorization(&host);
+    assert ok;
+    let encoded = authorization(&host, &words);
+    let buf = match encoded {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    assert buf[16 * 32 + 7] == 255
+        && buf[16 * 32 + 8] == 0
+        && buf[17 * 32] == 1
+        && buf[15 * 32] == 4;
+    host.action = Action::HostEnd;
+    let end = valid_authorization(&host);
+    assert !end;
+}
+#[test]
+fn usage_requires_positive_duration_and_canonical_outputs() {
+    let mut context = UsageContext {
+        network_id: [0u8; 32],
+        call_id: [0u64; 4],
+        host_id: [0u64; 4],
+        pre_roster_root: [7u8; 32],
+        segment_index: 4294967295u32,
+        duration_ms: 0,
+        billed_gas: 1,
+    };
+    let mut outputs = UsageOutputs { host_commitment: [0u8; 32], usage_commitment: [0u8; 32] };
+    let empty = usage(&context, &outputs);
+    assert empty == None;
+    context.duration_ms = 1;
+    let encoded = usage(&context, &outputs);
+    let buf = match encoded {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    assert buf[16 * 32 + 3] == 255
+        && buf[16 * 32 + 4] == 0
+        && buf[17 * 32] == 1
+        && buf[18 * 32] == 1;
+    outputs.usage_commitment = [255u8; 32];
+    let malformed = usage(&context, &outputs);
+    assert malformed == None;
+}

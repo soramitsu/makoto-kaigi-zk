@@ -1,0 +1,13 @@
+[package]
+name = "kaigi_zk"
+version = "0.1.0"
+edition = "2027"
+
+[toolchain]
+makoto = "0.1.0"
+
+[library]
+modules = ["kaigi_statement"]
+
+[dependencies]
+iroha_pasta = { path = "../iroha_pasta" }
